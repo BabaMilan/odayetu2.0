@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="OdaYetu">
+    <link rel="apple-touch-icon" href="https://images2.imgbox.com/84/3e/Jv4qrOYs_o.png">
+    
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <?!= include('CSS'); ?>
+  </head>
+  <body>
+    <div id="loading-overlay"><div class="spinner"></div><p>Processing...</p></div>
+    <div id="toast-container"></div>
+    <div id="modal-overlay" class="modal-overlay" onclick="closeModal()">
+      <div class="modal-content" onclick="event.stopPropagation()">
+        <span class="close-btn" onclick="closeModal()">&times;</span>
+        <div id="modal-body"></div>
+      </div>
+    </div>
+
+    <header>
+      <img src="https://images2.imgbox.com/84/3e/Jv4qrOYs_o.png" alt="OdaYetu">
+      <h2 id="pageTitle">OdaYetu</h2>
+    </header>
+    <div class="container"><div id="app"></div></div>
+    
+    <?!= include('formLogic'); ?>
+    <?!= include('ShopLogic'); ?>
+    <?!= include('ManagerLogic'); ?>
+  </body>
+</html>

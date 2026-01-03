@@ -1,0 +1,408 @@
+<script>
+// --- GLOBAL CHART INSTANCES ---
+let chartInstances = {};
+
+function renderManagerDashboard() {
+  const role = state.role;
+  const roleDisplay = { 'admin hq': 'Admin HQ', 'data hq': 'Data HQ', 'production': 'Production' };
+  document.getElementById('pageTitle').textContent = roleDisplay[role] || 'Manager';
+  
+  // RESET FILTERS ON LOAD
+  // We use Start/End date for "Month/Date" filtering
+  state.filters = { shop: 'All', category: 'All', bagType: 'All', color: 'All', startDate: '', endDate: '' };
+  
+  showLoading();
+  google.script.run.withSuccessHandler(data => {
+    hideLoading();
+    if (!data) data = { totals: {}, globalPending: [], globalHistory: [] };
+    
+    // SAVE RAW DATA
+    state.rawData = { pending: data.globalPending || [], history: data.globalHistory || [] };
+    
+    // --- ROLE CONFIG ---
+    // Production: Sees Hot Items, Pending Table.
+    // Data HQ / Admin HQ: Sees Everything (Hot Items, Fulfillment, All Tables).
+    const isAdmin = (role === 'admin hq');
+    const isData  = (role === 'data hq');
+    const isProd  = (role === 'production');
+    
+    // Admin & Data see the same insights
+    const showFullInsights = isAdmin || isData; 
+
+    // --- MAIN LAYOUT ---
+    let html = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+         <p style="margin:0;font-size:0.9em;color:#666;">Synced: ${new Date().toLocaleTimeString()}</p>
+         <div style="display:flex;gap:8px;">
+            ${isAdmin ? `<button class="primary" style="width:auto;margin:0;padding:8px 16px;background:#000;" onclick="openAddModal()">+ New Item</button>` : ''}
+            <button class="secondary" style="width:auto;margin:0;padding:8px 12px;" onclick="renderManagerDashboard()">🔄 Refresh</button>
+         </div>
+      </div>
+
+      <div style="background:#fff; padding:16px; border-radius:12px; border:1px solid #ddd; margin-bottom:20px; box-shadow:0 2px 8px rgba(0,0,0,0.05);">
+        <p style="margin:0 0 12px 0; font-weight:700; font-size:12px; color:#555; text-transform:uppercase; letter-spacing:1px;">📊 Filters & Analysis</p>
+        
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:10px;">
+           ${renderFilterSelect('shop', 'Shop')}
+           ${renderFilterSelect('category', 'Category')}
+           ${renderFilterSelect('bagType', 'Bag')}
+           ${renderFilterSelect('color', 'Color')}
+        </div>
+        
+        <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:end;">
+           <div style="flex:1; min-width:140px;">
+             <label style="font-size:11px;color:#888;">From Date:</label>
+             <input type="date" id="flt-startDate" onchange="applyFilters()" style="margin:0; padding:8px;">
+           </div>
+           <div style="flex:1; min-width:140px;">
+             <label style="font-size:11px;color:#888;">To Date:</label>
+             <input type="date" id="flt-endDate" onchange="applyFilters()" style="margin:0; padding:8px;">
+           </div>
+        </div>
+      </div>
+
+      <div id="kpi-section" style="display:flex; flex-wrap:wrap; gap:12px; margin-bottom:24px;"></div>
+
+      <div id="charts-section" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:16px; margin-bottom:24px;"></div>
+
+      <div style="background:#f9f9fb; padding:12px; border-radius:12px; border:1px dashed #ccc; margin-bottom:24px; display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+        <span style="font-weight:600; font-size:13px; margin-right:auto;">⬇️ Download Current View:</span>
+        <button class="secondary" style="width:auto;margin:0;padding:8px 12px;font-size:12px;" onclick="downloadData('pending')">Pending CSV</button>
+        ${showFullInsights ? `
+          <button class="secondary" style="width:auto;margin:0;padding:8px 12px;font-size:12px;" onclick="downloadData('ordered')">Ordered CSV</button>
+          <button class="secondary" style="width:auto;margin:0;padding:8px 12px;font-size:12px;" onclick="downloadData('received')">Received CSV</button>
+        ` : ''}
+      </div>
+
+      <div id="data-tables"></div>
+
+      <button class="secondary" onclick="renderLogin()" style="margin-top:40px;">Logout</button>
+    `;
+
+    document.getElementById('app').innerHTML = html;
+    
+    // POPULATE FILTERS
+    populateFilters();
+    
+    // INITIAL RENDER
+    applyFilters();
+
+  }).getGlobalDashboardData();
+}
+
+// --- FILTER LOGIC ---
+function renderFilterSelect(key, label) {
+  return `<select id="flt-${key}" onchange="applyFilters()" style="padding:8px; border:1px solid #ccc; border-radius:6px;"><option value="All">All ${label}s</option></select>`;
+}
+
+function populateFilters() {
+  const p = state.rawData.pending;
+  const h = state.rawData.history;
+  
+  const sets = { shop: new Set(), category: new Set(), bagType: new Set(), color: new Set() };
+  
+  [...p, ...h].forEach(r => {
+    if(r.shop) sets.shop.add(r.shop);
+    if(r.category) sets.category.add(r.category);
+    if(r.bagType) sets.bagType.add(r.bagType);
+    if(r.color) sets.color.add(r.color);
+  });
+  
+  Object.keys(sets).forEach(key => {
+    const el = document.getElementById(`flt-${key}`);
+    if(!el) return;
+    const sorted = Array.from(sets[key]).sort();
+    el.innerHTML += sorted.map(v => `<option value="${v}">${v}</option>`).join('');
+  });
+}
+
+function applyFilters() {
+  // 1. Get current values
+  const f = {
+    shop: document.getElementById('flt-shop').value,
+    category: document.getElementById('flt-category').value,
+    bagType: document.getElementById('flt-bagType').value,
+    color: document.getElementById('flt-color').value,
+    start: document.getElementById('flt-startDate').value,
+    end: document.getElementById('flt-endDate').value
+  };
+  state.filters = f;
+
+  // 2. Base Filter Function (Attributes)
+  const attrMatch = (r) => {
+    if (f.shop !== 'All' && r.shop !== f.shop) return false;
+    if (f.category !== 'All' && r.category !== f.category) return false;
+    if (f.bagType !== 'All' && r.bagType !== f.bagType) return false;
+    if (f.color !== 'All' && r.color !== f.color) return false;
+    return true;
+  };
+
+  // 3. Date Filter Function
+  const dateMatch = (dateStr) => {
+    if (!f.start && !f.end) return true;
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return true; // Keep invalid dates just in case
+    
+    // Reset time for clean comparison
+    d.setHours(0,0,0,0);
+    
+    if (f.start) {
+      const s = new Date(f.start); s.setHours(0,0,0,0);
+      if (d < s) return false;
+    }
+    if (f.end) {
+      const e = new Date(f.end); e.setHours(0,0,0,0);
+      if (d > e) return false;
+    }
+    return true;
+  };
+
+  // 4. Apply to Datasets
+  // Pending usually ignores date filters (it's "current" state), but we respect attributes
+  state.filteredPending = state.rawData.pending.filter(attrMatch);
+  
+  // History respects both attributes and date
+  state.filteredHistory = state.rawData.history.filter(r => attrMatch(r) && dateMatch(r.date));
+
+  // 5. Update UI
+  updateKPIs(state.filteredPending, state.filteredHistory);
+  updateCharts(state.filteredPending, state.filteredHistory);
+  updateTables(state.filteredPending);
+}
+
+// --- KPI UPDATER ---
+function updateKPIs(p, h) {
+  let pendingQty = 0;
+  p.forEach(r => pendingQty += (Number(r.pendingQty)||0));
+  
+  let ordered = 0, received = 0;
+  h.forEach(r => {
+    const s = r.status.toLowerCase();
+    if(s==='ordered') ordered += r.quantity;
+    if(s==='received') received += r.quantity;
+  });
+  
+  const rate = ordered > 0 ? Math.round((received/ordered)*100) : 0;
+  
+  const role = state.role;
+  let html = `
+    <div style="flex:1;min-width:120px;background:#fff5f5;border:1px solid #ffcccc;border-radius:8px;padding:12px;text-align:center;">
+      <p style="margin:0;color:#d32f2f;font-size:0.9em;">Pending Items</p>
+      <p style="margin:5px 0 0;font-size:1.8em;font-weight:700;color:#d32f2f;">${pendingQty}</p>
+    </div>
+  `;
+  
+  // Production sees pending only? No, you said Data & Admin see specific items. 
+  // Production likely benefits from seeing demand.
+  // BUT: fulfillment rate is specifically for Data/Admin.
+  
+  if (role !== 'production') {
+    html += `
+      <div style="flex:1;min-width:120px;background:#fff;border:1px solid #eee;border-radius:8px;padding:12px;text-align:center;">
+        <p style="margin:0;color:#555;font-size:0.9em;">Items Ordered</p>
+        <p style="margin:5px 0 0;font-size:1.8em;font-weight:700;">${ordered}</p>
+      </div>
+      <div style="flex:1;min-width:120px;background:#fff;border:1px solid #eee;border-radius:8px;padding:12px;text-align:center;">
+        <p style="margin:0;color:#555;font-size:0.9em;">Items Received</p>
+        <p style="margin:5px 0 0;font-size:1.8em;font-weight:700;">${received}</p>
+      </div>
+      <div style="flex:1;min-width:120px;background:#f0fff4;border:1px solid #c3e6cb;border-radius:8px;padding:12px;text-align:center;">
+        <p style="margin:0;color:#2e7d32;font-size:0.9em;">Fulfillment Rate</p>
+        <p style="margin:5px 0 0;font-size:1.8em;font-weight:700;color:#2e7d32;">${rate}%</p>
+      </div>
+    `;
+  }
+  document.getElementById('kpi-section').innerHTML = html;
+}
+
+// --- CHART UPDATER ---
+function updateCharts(p, h) {
+  const role = state.role;
+  const container = document.getElementById('charts-section');
+  container.innerHTML = ''; 
+
+  const mkCanvas = (id) => {
+    const div = document.createElement('div');
+    div.style.cssText = "background:white;padding:12px;border-radius:12px;box-shadow:0 4px 10px rgba(0,0,0,0.05);height:280px;position:relative;";
+    div.innerHTML = `<canvas id="${id}"></canvas>`;
+    container.appendChild(div);
+    return document.getElementById(id);
+  };
+
+  // 1. HOT ITEMS (Based on Pending for Prod, or Ordered History for Data/Admin?)
+  // Usually "Hot Items" means "What is being ordered most". 
+  // Let's use History (Ordered) for Data/Admin to show demand trends, and Pending for Prod to show immediate backlog.
+  
+  let itemSource = [];
+  let label = "";
+  let color = "";
+  
+  if (role === 'production') {
+    itemSource = p; // Pending
+    label = "Current Backlog (Pending Qty)";
+    color = "#ff3b30";
+  } else {
+    // Data/Admin: Hot items based on ORDERS in the selected timeframe
+    itemSource = h.filter(r => r.status.toLowerCase() === 'ordered');
+    label = "Demand Volume (Ordered Qty)";
+    color = "#111";
+  }
+
+  // Aggregate Items
+  const agg = {};
+  itemSource.forEach(r => {
+    const qty = r.pendingQty || r.quantity; 
+    const k = `${r.bagType} - ${r.color}`;
+    agg[k] = (agg[k]||0) + qty;
+  });
+
+  const labels = Object.keys(agg).sort((a,b)=>agg[b]-agg[a]).slice(0, 8); // Top 8
+  const data = labels.map(k=>agg[k]);
+
+  if (labels.length) {
+    const ctx = mkCanvas('chart-hot');
+    if(chartInstances['hot']) chartInstances['hot'].destroy();
+    chartInstances['hot'] = new Chart(ctx, {
+      type: 'bar',
+      data: { labels, datasets: [{ label: label, data, backgroundColor: color, borderRadius:4 }] },
+      options: { 
+        indexAxis:'y', 
+        maintainAspectRatio:false, 
+        plugins:{ title:{display:true,text:'🔥 Hot Items'} } 
+      }
+    });
+  }
+
+  // 2. FULFILLMENT RATE (Data / Admin)
+  if (role !== 'production') {
+    // Group by Shop (to see who is missing items)
+    const sh = {};
+    h.forEach(r => {
+      const s = r.shop;
+      if(!sh[s]) sh[s] = {o:0, r:0};
+      if(r.status.toLowerCase()==='ordered') sh[s].o += r.quantity;
+      if(r.status.toLowerCase()==='received') sh[s].r += r.quantity;
+    });
+
+    // Calculate Rate per shop
+    const shopLabels = Object.keys(sh).sort((a,b)=>sh[b].o - sh[a].o).slice(0,10); // Top 10 shops by volume
+    const rates = shopLabels.map(s => {
+       const o = sh[s].o;
+       return o > 0 ? Math.round((sh[s].r / o) * 100) : 0;
+    });
+
+    if (shopLabels.length) {
+      const ctx = mkCanvas('chart-rate');
+      if(chartInstances['rate']) chartInstances['rate'].destroy();
+      chartInstances['rate'] = new Chart(ctx, {
+        type: 'bar',
+        data: { 
+          labels: shopLabels, 
+          datasets: [{ label:'Fulfillment %', data:rates, backgroundColor: rates.map(v => v<80?'#ff9500':'#34c759'), borderRadius:4 }] 
+        },
+        options: { 
+          maintainAspectRatio:false, 
+          plugins:{ title:{display:true,text:'📦 Fulfillment Rate by Shop'} },
+          scales: { y: { max: 100 } }
+        }
+      });
+    }
+  }
+}
+
+// --- TABLE PREVIEW (Just Pending to save space) ---
+function updateTables(p) {
+  const div = document.getElementById('data-tables');
+  if (p.length > 0) {
+    div.innerHTML = `
+      <h4 style="margin-bottom:8px;color:#666;">Preview: Filtered Pending List</h4>
+      <table><tr><th>Shop</th><th>Item</th><th>Qty</th></tr>
+      ${p.slice(0,10).map(r=>`<tr><td>${r.shop}</td><td>${r.bagType} ${r.color}</td><td>${r.pendingQty}</td></tr>`).join('')}
+      </table>
+      ${p.length > 10 ? `<p style="text-align:center;font-size:0.8em;color:#999;">And ${p.length-10} more...</p>` : ''}
+    `;
+  } else {
+    div.innerHTML = `<p style="text-align:center;color:#999;padding:20px;">No pending data matches filters.</p>`;
+  }
+}
+
+// --- DOWNLOAD LOGIC ---
+function downloadData(type) {
+  let rows = [];
+  let filename = "";
+  
+  if (type === 'pending') {
+    rows = state.filteredPending;
+    filename = "OdaYetu_Pending_Filtered.csv";
+  } else if (type === 'ordered') {
+    rows = state.filteredHistory.filter(r => r.status.toLowerCase() === 'ordered');
+    filename = "OdaYetu_Ordered_Filtered.csv";
+  } else if (type === 'received') {
+    rows = state.filteredHistory.filter(r => r.status.toLowerCase() === 'received');
+    filename = "OdaYetu_Received_Filtered.csv";
+  }
+
+  if(!rows || !rows.length) return showToast('No data to download based on current filters.', 'error');
+  
+  // Convert to CSV
+  // We need to ensure uniform columns. 
+  // Pending has: shop, category, bagType, color, sku, pendingQty
+  // History has: date, shop, category, bagType, color, sku, quantity, status
+  
+  let csvContent = "";
+  
+  if (type === 'pending') {
+    csvContent = "Shop,Category,BagType,Color,SKU,PendingQty\n" + 
+      rows.map(r => `"${r.shop}","${r.category}","${r.bagType}","${r.color}","${r.sku}","${r.pendingQty}"`).join("\n");
+  } else {
+    csvContent = "Date,Shop,Category,BagType,Color,SKU,Quantity\n" + 
+      rows.map(r => `"${r.date.slice(0,10)}","${r.shop}","${r.category}","${r.bagType}","${r.color}","${r.sku}","${r.quantity}"`).join("\n");
+  }
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.setAttribute("href", url);
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+// --- GOD MODE MODAL (Admin Only) ---
+function openAddModal() {
+  const m = document.getElementById('modal-overlay');
+  const b = document.getElementById('modal-body');
+  m.style.display = 'flex';
+  b.innerHTML = `
+    <h3 style="margin-top:0;">Add New Catalog Item</h3>
+    <label style="font-size:11px;color:#666;">Category</label>
+    <input id="new-cat" placeholder="e.g. Handbags">
+    <label style="font-size:11px;color:#666;">Bag Type</label>
+    <input id="new-bag" placeholder="e.g. Tote">
+    <label style="font-size:11px;color:#666;">Color</label>
+    <input id="new-col" placeholder="e.g. Black">
+    <label style="font-size:11px;color:#666;">SKU</label>
+    <input id="new-sku" placeholder="Unique ID">
+    <button class="primary" onclick="submitNewItem()">Save to Catalog</button>
+  `;
+}
+
+function submitNewItem() {
+  const item = {
+    category: document.getElementById('new-cat').value,
+    bagType: document.getElementById('new-bag').value,
+    color: document.getElementById('new-col').value,
+    sku: document.getElementById('new-sku').value
+  };
+  if(!item.category || !item.sku) return showToast('Fill all fields', 'error');
+  
+  const btn = document.querySelector('#modal-body button');
+  btn.disabled = true; btn.textContent = "Saving...";
+  
+  google.script.run.withSuccessHandler(r => {
+    if(r.success) { showToast(r.message); closeModal(); }
+    else { showToast(r.message, 'error'); btn.disabled = false; btn.textContent = "Save to Catalog"; }
+  }).addCatalogItem(item);
+}
+</script>

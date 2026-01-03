@@ -1,0 +1,89 @@
+<script>
+function landing() {
+  document.getElementById('pageTitle').textContent = 'My Inventory';
+  showLoading();
+  google.script.run.withSuccessHandler(p => {
+    hideLoading();
+    const o = Number(p.ordered)||0, r = Number(p.received)||0;
+    const pct = o>0 ? Math.min(100, Math.round((r/o)*100)) : 0;
+    document.getElementById('app').innerHTML = `
+      <h3>${state.shop}</h3>
+      <div class="gauge-wrapper">
+        <svg viewBox="0 0 200 120">
+          <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#eee" stroke-width="16" stroke-linecap="round"/>
+          <path d="M 20 100 A 80 80 0 0 1 180 100" fill="none" stroke="#111" stroke-width="16" stroke-linecap="round" stroke-dasharray="126" stroke-dashoffset="${126*(1-pct/100)}"/>
+        </svg>
+        <div class="gauge-center"><div class="gauge-percent">${pct}%</div><div class="gauge-label">FILLED</div></div>
+      </div>
+      <div class="gauge-below">${r} / ${o} Units</div>
+      <button class="primary" onclick="startFlow('order')">Order Stock 🛒</button>
+      <button class="secondary" onclick="startFlow('receipt')">Receive Stock 📥</button>
+      <button class="secondary" onclick="renderPending()">Pending List ⏳</button>
+      <button class="secondary" style="margin-top:20px;border:none;color:#888" onclick="renderLogin()">Logout</button>
+    `;
+  }).getProgress(state.shop);
+}
+
+function startFlow(f) {
+  state.flow = f; state.items = [];
+  document.getElementById('pageTitle').textContent = f==='order'?'Place Order':'Receive Stock';
+  showLoading();
+  google.script.run.withSuccessHandler(c => {
+    state.catalog = c || {};
+    google.script.run.withSuccessHandler(p => {
+      state.pending = p || [];
+      hideLoading();
+      renderForm();
+    }).getPendingOrders(state.shop);
+  }).getCatalog();
+}
+
+function renderForm() {
+  const cats = Object.keys(state.catalog).map(c=>`<option value="${c}">${c}</option>`).join('');
+  let pHtml = '';
+  if (state.pending.length) {
+    pHtml = `<div style="margin-top:24px;border-top:1px dashed #ccc;padding-top:10px;"><p><strong>⏳ Currently Pending:</strong></p>
+    <table style="width:100%;font-size:12px;color:#555">
+    ${state.pending.map(p=>`<tr><td>${p.bagType} ${p.color}</td><td>${p.quantity}</td></tr>`).join('')}</table></div>`;
+  }
+  document.getElementById('app').innerHTML = `
+    <select id="cat" onchange="updBags()"><option value="">Category</option>${cats}</select>
+    <select id="bag" onchange="updCols()"><option value="">Bag Type</option></select>
+    <select id="col"><option value="">Color</option></select>
+    <div style="display:flex;gap:10px"><input type="number" id="qty" placeholder="Qty"><button class="secondary" onclick="addItem()">Add</button></div>
+    <div id="tbl"></div>
+    <div style="margin-top:16px"><button class="primary" onclick="finish()">Submit ✅</button><button class="secondary" onclick="landing()">Cancel</button></div>
+    ${pHtml}
+  `;
+  renderTable();
+}
+
+function updBags(){ const c=document.getElementById('cat').value; document.getElementById('bag').innerHTML='<option value="">Bag Type</option>'+(c?Object.keys(state.catalog[c]).map(b=>`<option value="${b}">${b}</option>`).join(''):''); updCols(); }
+function updCols(){ const c=document.getElementById('cat').value, b=document.getElementById('bag').value; document.getElementById('col').innerHTML='<option value="">Color</option>'+((c&&b)?state.catalog[c][b].map(i=>`<option value="${i.sku}">${i.color}</option>`).join(''):''); }
+
+function addItem() {
+  const c=document.getElementById('cat').value, b=document.getElementById('bag').value, col=document.getElementById('col');
+  const q=document.getElementById('qty').value, ct=col.options[col.selectedIndex].text;
+  if(!c||!b||!col.value||q<=0) return showToast('Invalid','error');
+  if(state.flow==='order' && state.pending.some(p=>p.category===c && p.bagType===b && p.color===ct)) return showToast('Already Pending!','error');
+  state.items.push({category:c,bagType:b,color:ct,quantity:q,sku:col.value});
+  renderTable(); document.getElementById('qty').value='';
+}
+
+function deleteItem(i) { state.items.splice(i,1); renderTable(); }
+function renderTable() { document.getElementById('tbl').innerHTML = state.items.length ? `<table><tr><th>Item</th><th>Qty</th><th></th></tr>${state.items.map((x,i)=>`<tr><td>${x.bagType} ${x.color}</td><td>${x.quantity}</td><td><button onclick="deleteItem(${i})">X</button></td></tr>`).join('')}</table>` : ''; }
+
+function finish() {
+  if(!state.items.length) return showToast('Empty','error');
+  showLoading();
+  const m = state.flow==='order'?'submitOrder':'submitReceipt';
+  google.script.run.withSuccessHandler(r=>{
+    hideLoading(); r.success ? (showToast(r.message),landing()) : showToast(r.message,'error');
+  })[m]({shop:state.shop,items:state.items});
+}
+function renderPending() {
+  showLoading(); google.script.run.withSuccessHandler(d=>{ hideLoading();
+    document.getElementById('app').innerHTML = `<h3>Pending</h3><table><tr><th>Item</th><th>Qty</th></tr>${d.map(i=>`<tr><td>${i.bagType} ${i.color}</td><td>${i.quantity}</td></tr>`).join('')}</table><button class="secondary" onclick="landing()">Back</button>`;
+  }).getPendingOrders(state.shop);
+}
+</script>

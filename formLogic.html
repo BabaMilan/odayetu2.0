@@ -1,0 +1,85 @@
+<script>
+let state = {
+  shop: null,
+  shops: {},
+  role: 'shop',
+  catalog: {},
+  items: [],
+  flow: null,
+  pending: [],
+  globalPending: [],
+  globalHistory: [],
+  // RAW DATA FOR CLIENT FILTERING
+  rawData: { pending: [], history: [] },
+  // ACTIVE FILTERS
+  filters: { shop: 'All', category: 'All', bagType: 'All', color: 'All', dateRange: 'All' }
+};
+
+// POLLING
+let pollingInterval = null;
+let lastTotalPending = -1;
+function startPolling() {
+  stopPolling();
+  pollingInterval = setInterval(() => { if (state.role && state.role !== 'shop') checkUpdates(); }, 60000); 
+}
+function stopPolling() { if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; } }
+function checkUpdates() {
+  google.script.run.withSuccessHandler(data => {
+    if (!data || !data.totals) return;
+    const curr = data.totals.totalPending;
+    if (lastTotalPending === -1) { lastTotalPending = curr; return; }
+    if (curr !== lastTotalPending) {
+      const diff = curr - lastTotalPending;
+      lastTotalPending = curr;
+      showToast(diff > 0 ? `🔔 Pending +${diff}` : `✅ Stock Updated`, 'success');
+    }
+  }).getGlobalDashboardData();
+}
+
+// UTILS
+function showLoading() { document.getElementById('loading-overlay').style.display = 'flex'; }
+function hideLoading() { document.getElementById('loading-overlay').style.display = 'none'; }
+function showToast(msg, type='success') {
+  const c = document.getElementById('toast-container');
+  const t = document.createElement('div');
+  t.className = `toast ${type}`; t.textContent = msg;
+  c.appendChild(t);
+  setTimeout(() => t.classList.add('show'), 10);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, 3000);
+}
+function closeModal() { document.getElementById('modal-overlay').style.display = 'none'; }
+
+// AUTH
+function renderLogin() {
+  stopPolling();
+  state = { ...state, shop: null, items: [], role: 'shop' };
+  document.getElementById('pageTitle').textContent = 'OdaYetu';
+  document.getElementById('app').innerHTML = `
+    <div id="login-wrapper"><p style="text-align:center">Select User</p><div id="shop-grid"></div>
+    <div id="pass-sec" style="display:none;margin-top:16px;">
+      <p id="lbl" style="text-align:center;font-weight:600"></p><input type="password" id="pass" placeholder="Password"><button class="primary" onclick="login()">Login</button>
+    </div></div>`;
+  google.script.run.withSuccessHandler(s => {
+    state.shops = s || {};
+    const g = document.getElementById('shop-grid');
+    if(g) { g.innerHTML=''; Object.keys(s).sort().forEach(n => {
+      const b=document.createElement('button'); b.className='shop-tile'; b.textContent=n; b.onclick=()=>selectShop(n); g.appendChild(b);
+    }); }
+  }).getShopsAndPasswords();
+}
+function selectShop(n) { state.shop=n; document.getElementById('lbl').textContent=n; document.getElementById('pass-sec').style.display='block'; document.getElementById('pass').focus(); }
+function login() {
+  const p = document.getElementById('pass').value;
+  if (!p) return showToast('Password required', 'error');
+  showLoading();
+  google.script.run.withSuccessHandler(r => {
+    hideLoading();
+    if (!r.success) return showToast(r.message, 'error');
+    state.role = (r.role || 'shop').toLowerCase();
+    if (state.role === 'shop') landing();
+    else if (['admin hq','data hq','production'].includes(state.role)) { renderManagerDashboard(); startPolling(); }
+    else landing();
+  }).authenticateUser(state.shop, p);
+}
+renderLogin();
+</script>
